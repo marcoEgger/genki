@@ -24,6 +24,8 @@ type Options struct {
 	Name                    string
 	ShutdownGracePeriod     time.Duration
 	HealthServerEnabled     bool
+	MaxRecvMsgSize          int
+	MaxSendMsgSize          int
 	enabledUnaryInterceptor enabledInterceptor
 }
 
@@ -66,6 +68,31 @@ func DisableRequestIdInterceptor() Option {
 func DisablePrometheusInterceptor() Option {
 	return func(opts *Options) {
 		opts.enabledUnaryInterceptor.prometheus = false
+	}
+}
+
+// MaxMsgSize sets both the maximum message size the server can receive and send.
+// A value of 0 (default) keeps the gRPC library defaults (4MB receive, MaxInt32 send).
+func MaxMsgSize(size int) Option {
+	return func(opts *Options) {
+		opts.MaxRecvMsgSize = size
+		opts.MaxSendMsgSize = size
+	}
+}
+
+// MaxRecvMsgSize sets the maximum message size in bytes the server can receive.
+// A value of 0 (default) keeps the gRPC library default (4MB).
+func MaxRecvMsgSize(size int) Option {
+	return func(opts *Options) {
+		opts.MaxRecvMsgSize = size
+	}
+}
+
+// MaxSendMsgSize sets the maximum message size in bytes the server can send.
+// A value of 0 (default) keeps the gRPC library default (MaxInt32).
+func MaxSendMsgSize(size int) Option {
+	return func(opts *Options) {
+		opts.MaxSendMsgSize = size
 	}
 }
 

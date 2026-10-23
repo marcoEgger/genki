@@ -209,7 +209,7 @@ func NewServer(opts ...Option) Server {
 		unaryInterceptors = append(unaryInterceptors, interceptor.UnaryServerPrometheus())
 	}
 
-	srv.grpc = grpc.NewServer(
+	serverOpts := []grpc.ServerOption{
 		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithFilter(func(info *stats.RPCTagInfo) bool {
 			if info.FullMethodName == "/grpc.health.v1.Health/Check" {
 				return false // skip health check method for stats
@@ -219,7 +219,15 @@ func NewServer(opts ...Option) Server {
 		grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
 			unaryInterceptors...,
 		)),
-	)
+	}
+	if srv.opts.MaxRecvMsgSize > 0 {
+		serverOpts = append(serverOpts, grpc.MaxRecvMsgSize(srv.opts.MaxRecvMsgSize))
+	}
+	if srv.opts.MaxSendMsgSize > 0 {
+		serverOpts = append(serverOpts, grpc.MaxSendMsgSize(srv.opts.MaxSendMsgSize))
+	}
+
+	srv.grpc = grpc.NewServer(serverOpts...)
 
 	return srv
 }

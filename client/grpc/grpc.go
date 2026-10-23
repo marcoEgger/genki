@@ -20,23 +20,26 @@ type Client struct {
 	conn *grpc.ClientConn
 	name string
 	addr string
+	opts Options
 	mu   sync.Mutex
 }
 
 //goland:noinspection GoUnusedExportedFunction
-func NewClient(name string) *Client {
+func NewClient(name string, opts ...Option) *Client {
 	return &Client{
 		conn: nil,
 		name: name,
+		opts: newOptions(opts...),
 	}
 }
 
 //goland:noinspection GoUnusedExportedFunction
-func NewClientWithAddress(name, address string) *Client {
+func NewClientWithAddress(name, address string, opts ...Option) *Client {
 	return &Client{
 		conn: nil,
 		name: name,
 		addr: address,
+		opts: newOptions(opts...),
 	}
 }
 
@@ -62,8 +65,8 @@ func (c *Client) Connect() (err error) {
 	if c.addr == "" {
 		return fmt.Errorf("missing address for client '%s'", c.name)
 	}
-	c.conn, err = grpc.NewClient(
-		c.addr,
+
+	dialOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(
 			interceptor.UnaryClientPrometheus(),
@@ -71,7 +74,19 @@ func (c *Client) Connect() (err error) {
 			interceptor.UnaryClientLogging(),
 		),
 		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
-	)
+	}
+	if c.opts.MaxRecvMsgSize > 0 || c.opts.MaxSendMsgSize > 0 {
+		var callOpts []grpc.CallOption
+		if c.opts.MaxRecvMsgSize > 0 {
+			callOpts = append(callOpts, grpc.MaxCallRecvMsgSize(c.opts.MaxRecvMsgSize))
+		}
+		if c.opts.MaxSendMsgSize > 0 {
+			callOpts = append(callOpts, grpc.MaxCallSendMsgSize(c.opts.MaxSendMsgSize))
+		}
+		dialOpts = append(dialOpts, grpc.WithDefaultCallOptions(callOpts...))
+	}
+
+	c.conn, err = grpc.NewClient(c.addr, dialOpts...)
 	if err != nil {
 		return errors.Wrap(err, fmt.Sprintf("gRPC client connection '%s' (%s) failed", c.name, c.addr))
 	}
