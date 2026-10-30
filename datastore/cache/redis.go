@@ -19,24 +19,39 @@ const (
 
 //goland:noinspection GoUnusedExportedFunction
 func NewRedisCache(hooks ...redis.Hook) *cache.Cache {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr: config.GetString(CacheUrl),
-		DB:   config.GetInt(CacheDatabase),
-		OnConnect: func(ctx context.Context, cn *redis.Conn) error {
-			logger.Debugf("connected to redis")
-			return nil
-		},
-	})
+	return NewRedisCacheWithOptions(redis.Options{}, hooks...)
+}
+
+// NewRedisCacheWithOptions creates a cache backed by a Redis client built from opts.
+// If opts.Addr is empty, Addr and DB are taken from the cache-url and cache-database flags.
+// If opts.OnConnect is nil, a debug log is emitted on every new connection.
+//
+//goland:noinspection GoUnusedExportedFunction
+func NewRedisCacheWithOptions(opts redis.Options, hooks ...redis.Hook) *cache.Cache {
+	opts = withDefaults(opts)
+	redisClient := redis.NewClient(&opts)
 	redisClient.AddHook(redisotel.NewTracingHook())
-	if hooks != nil {
-		for _, hook := range hooks {
-			redisClient.AddHook(hook)
-		}
+	for _, hook := range hooks {
+		redisClient.AddHook(hook)
 	}
 	return cache.New(&cache.Options{
 		Redis:      redisClient,
 		LocalCache: cache.NewTinyLFU(5000, time.Minute),
 	})
+}
+
+func withDefaults(opts redis.Options) redis.Options {
+	if opts.Addr == "" {
+		opts.Addr = config.GetString(CacheUrl)
+		opts.DB = config.GetInt(CacheDatabase)
+	}
+	if opts.OnConnect == nil {
+		opts.OnConnect = func(ctx context.Context, cn *redis.Conn) error {
+			logger.Debugf("connected to redis")
+			return nil
+		}
+	}
+	return opts
 }
 
 //goland:noinspection GoUnusedExportedFunction
