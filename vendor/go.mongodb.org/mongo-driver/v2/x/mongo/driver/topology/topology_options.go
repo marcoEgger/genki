@@ -15,14 +15,16 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/internal/credutil"
+	"go.mongodb.org/mongo-driver/v2/internal/handshake/operation"
 	"go.mongodb.org/mongo-driver/v2/internal/logger"
 	"go.mongodb.org/mongo-driver/v2/internal/optionsutil"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/auth"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/description"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/dns"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/ocsp"
-	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/operation"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/session"
 )
 
@@ -44,6 +46,8 @@ type Config struct {
 	ServerMonitor          *event.ServerMonitor
 	SRVMaxHosts            int
 	SRVServiceName         string
+	SRVAllowedHostsSuffix  string
+	SRVHostValidator       func(string) (bool, error)
 	LoadBalanced           bool
 	logger                 *logger.Logger
 }
@@ -94,36 +98,44 @@ func convertOIDCArgs(args *driver.OIDCArgs) *options.OIDCArgs {
 
 // ConvertCreds takes an [options.Credential] and returns the equivalent
 // [driver.Cred].
-func ConvertCreds(cred *options.Credential) *driver.Cred {
-	if cred == nil {
+func ConvertCreds(credOpts *options.Credential) *driver.Cred {
+	if credOpts == nil {
 		return nil
 	}
 
 	var oidcMachineCallback auth.OIDCCallback
-	if cred.OIDCMachineCallback != nil {
+	if credOpts.OIDCMachineCallback != nil {
 		oidcMachineCallback = func(ctx context.Context, args *driver.OIDCArgs) (*driver.OIDCCredential, error) {
-			cred, err := cred.OIDCMachineCallback(ctx, convertOIDCArgs(args))
-			return (*driver.OIDCCredential)(cred), err
+			credOpts, err := credOpts.OIDCMachineCallback(ctx, convertOIDCArgs(args))
+			return (*driver.OIDCCredential)(credOpts), err
 		}
 	}
 
 	var oidcHumanCallback auth.OIDCCallback
-	if cred.OIDCHumanCallback != nil {
+	if credOpts.OIDCHumanCallback != nil {
 		oidcHumanCallback = func(ctx context.Context, args *driver.OIDCArgs) (*driver.OIDCCredential, error) {
-			cred, err := cred.OIDCHumanCallback(ctx, convertOIDCArgs(args))
+			cred, err := credOpts.OIDCHumanCallback(ctx, convertOIDCArgs(args))
 			return (*driver.OIDCCredential)(cred), err
 		}
 	}
 
-	return &auth.Cred{
-		Source:              cred.AuthSource,
-		Username:            cred.Username,
-		Password:            cred.Password,
-		PasswordSet:         cred.PasswordSet,
-		Props:               cred.AuthMechanismProperties,
+	cred := &auth.Cred{
+		Source:              credOpts.AuthSource,
+		Username:            credOpts.Username,
+		Password:            credOpts.Password,
+		PasswordSet:         credOpts.PasswordSet,
+		Props:               credOpts.AuthMechanismProperties,
 		OIDCMachineCallback: oidcMachineCallback,
 		OIDCHumanCallback:   oidcHumanCallback,
 	}
+
+	if credOpts.AWSCredentialsProvider != nil {
+		cred.AWSCredentialsProvider = credutil.AWSOptionsProvider{
+			Provider: credOpts.AWSCredentialsProvider,
+		}
+	}
+
+	return cred
 }
 
 // NewConfig will translate data from client options into a topology config for
@@ -142,7 +154,8 @@ func NewConfig(opts *options.ClientOptions, clock *session.ClusterClock) (*Confi
 			return nil, fmt.Errorf("error creating authenticator: %w", err)
 		}
 	}
-	return NewAuthenticatorConfig(authenticator,
+	return NewAuthenticatorConfig(
+		authenticator,
 		WithAuthConfigClock(clock),
 		WithAuthConfigClientOptions(opts),
 	)
@@ -231,6 +244,18 @@ func NewAuthenticatorConfig(authenticator driver.Authenticator, clientOpts ...Au
 		cfgp.SRVServiceName = *opts.SRVServiceName
 	}
 
+	if opts.SRVAllowedHostsSuffix != nil {
+		suffix, err := dns.NormalizeSRVAllowedHostsSuffix(*opts.SRVAllowedHostsSuffix)
+		if err != nil {
+			return nil, err
+		}
+		cfgp.SRVAllowedHostsSuffix = suffix
+	}
+
+	if opts.SRVHostValidator != nil {
+		cfgp.SRVHostValidator = opts.SRVHostValidator
+	}
+
 	if opts.SRVMaxHosts != nil {
 		cfgp.SRVMaxHosts = *opts.SRVMaxHosts
 	}
@@ -310,9 +335,11 @@ func NewAuthenticatorConfig(authenticator driver.Authenticator, clientOpts ...Au
 
 			if driverInfo != nil {
 				if di := driverInfo.Load(); di != nil {
-					handshakeOpts.OuterLibraryName = di.Name
-					handshakeOpts.OuterLibraryVersion = di.Version
-					handshakeOpts.OuterLibraryPlatform = di.Platform
+					handshakeOpts.OuterLibrary = &auth.OuterLibrary{
+						Name:     di.Name,
+						Version:  di.Version,
+						Platform: di.Platform,
+					}
 				}
 			}
 
@@ -329,9 +356,11 @@ func NewAuthenticatorConfig(authenticator driver.Authenticator, clientOpts ...Au
 
 			if driverInfo != nil {
 				if di := driverInfo.Load(); di != nil {
-					op = op.OuterLibraryName(di.Name).
-						OuterLibraryVersion(di.Version).
-						OuterLibraryPlatform(di.Platform)
+					op = op.OuterLibrary(&operation.OuterLibraryInfo{
+						Name:     di.Name,
+						Version:  di.Version,
+						Platform: di.Platform,
+					})
 				}
 			}
 
@@ -457,6 +486,14 @@ func NewAuthenticatorConfig(authenticator driver.Authenticator, clientOpts ...Au
 		)
 	}
 
+	// Disable certificate revocation checking entirely.
+	if opts.DisableCertificateRevocationCheck != nil {
+		connOpts = append(
+			connOpts,
+			WithDisableCertificateRevocationCheck(func(bool) bool { return *opts.DisableCertificateRevocationCheck }),
+		)
+	}
+
 	// LoadBalanced
 	if opts.LoadBalanced != nil {
 		cfgp.LoadBalanced = *opts.LoadBalanced
@@ -487,7 +524,8 @@ func NewAuthenticatorConfig(authenticator driver.Authenticator, clientOpts ...Au
 	serverOpts = append(
 		serverOpts,
 		WithClock(func(*session.ClusterClock) *session.ClusterClock { return clock }),
-		WithConnectionOptions(func(...ConnectionOption) []ConnectionOption { return connOpts }))
+		WithConnectionOptions(func(...ConnectionOption) []ConnectionOption { return connOpts }),
+	)
 
 	cfgp.ServerOpts = serverOpts
 

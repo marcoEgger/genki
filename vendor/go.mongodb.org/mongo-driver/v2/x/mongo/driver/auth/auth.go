@@ -13,11 +13,11 @@ import (
 	"net/http"
 	"strings"
 
+	"go.mongodb.org/mongo-driver/v2/internal/handshake/operation"
 	"go.mongodb.org/mongo-driver/v2/mongo/address"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/description"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/mnet"
-	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/operation"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/session"
 )
 
@@ -72,11 +72,15 @@ type HandshakeOptions struct {
 	ServerAPI             *driver.ServerAPIOptions
 	LoadBalanced          bool
 
-	// Fields provided by a library that wraps the Go Driver.
-	OuterLibraryName     string
-	OuterLibraryVersion  string
-	OuterLibraryPlatform string
+	// OuterLibrary describes the libraries wrapping the Go Driver, or is nil if
+	// there are none.
+	OuterLibrary *OuterLibrary
 }
+
+// OuterLibrary describes the libraries wrapping the Go Driver. Each field is a
+// "|"-separated list with one entry per wrapping library. Name and Version
+// correspond by index, so an empty entry is meaningful.
+type OuterLibrary = operation.OuterLibraryInfo
 
 type authHandshaker struct {
 	wrapped driver.Handshaker
@@ -106,9 +110,7 @@ func (ah *authHandshaker) GetHandshakeInformation(
 		ClusterClock(ah.options.ClusterClock).
 		ServerAPI(ah.options.ServerAPI).
 		LoadBalanced(ah.options.LoadBalanced).
-		OuterLibraryName(ah.options.OuterLibraryName).
-		OuterLibraryVersion(ah.options.OuterLibraryVersion).
-		OuterLibraryPlatform(ah.options.OuterLibraryPlatform)
+		OuterLibrary(ah.options.OuterLibrary)
 
 	if ah.options.Authenticator != nil {
 		if speculativeAuth, ok := ah.options.Authenticator.(SpeculativeAuthenticator); ok {
